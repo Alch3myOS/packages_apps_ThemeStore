@@ -577,7 +577,7 @@ private fun InstallSection(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (hasUpdate) {
                         Button(
-                            onClick = onInstallClick,
+                            onClick = onDownloadClick,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(
@@ -620,7 +620,7 @@ private fun InstallSection(
                 
                 if (hasUpdate) {
                     Button(
-                        onClick = onInstallClick,
+                        onClick = onDownloadClick,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
@@ -747,7 +747,7 @@ private fun InstallSection(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
-                        onClick = onInstallClick,
+                        onClick = onDownloadClick,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Icon(
@@ -773,7 +773,7 @@ private fun InstallSection(
                     Button(
                         onClick = {
                             onClearError()
-                            onInstallClick()
+                            onDownloadClick()
                         },
                         modifier = Modifier.fillMaxWidth()
                     ) {

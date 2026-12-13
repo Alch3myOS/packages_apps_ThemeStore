@@ -24,9 +24,11 @@ import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.util.Log
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.flowOn
 import java.io.File
 import java.io.FileInputStream
 
@@ -59,6 +61,8 @@ class ThemeInstaller(private val context: Context) {
         
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                val extraSessionId = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+                if (extraSessionId != -1 && extraSessionId != sessionId) return
                 val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, -1)
                 val message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                 
@@ -67,20 +71,23 @@ class ThemeInstaller(private val context: Context) {
                 when (status) {
                     PackageInstaller.STATUS_SUCCESS -> {
                         trySend(InstallResult.Success)
+                        close()
                     }
                     PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                         val confirmIntent = intent.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)
-                        confirmIntent?.let {
-                            it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            context.startActivity(it)
+                        if (confirmIntent != null) {
+                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            context.startActivity(confirmIntent)
+                        } else {
+                            trySend(InstallResult.Failure(status, message))
+                            close()
                         }
                     }
                     else -> {
                         trySend(InstallResult.Failure(status, message))
+                        close()
                     }
                 }
-                
-                close()
             }
         }
         
@@ -90,8 +97,9 @@ class ThemeInstaller(private val context: Context) {
             Context.RECEIVER_NOT_EXPORTED
         )
         
+        var session: PackageInstaller.Session? = null
         try {
-            val session = packageInstaller.openSession(sessionId)
+            session = packageInstaller.openSession(sessionId)
             
             session.openWrite("theme.apk", 0, apkFile.length()).use { outputStream ->
                 FileInputStream(apkFile).use { inputStream ->
@@ -112,8 +120,11 @@ class ThemeInstaller(private val context: Context) {
             
         } catch (e: Exception) {
             Log.e(TAG, "Failed to install APK", e)
+            runCatching { session?.abandon() }
             trySend(InstallResult.Failure(-1, e.message))
             close()
+        } finally {
+            runCatching { session?.close() }
         }
         
         awaitClose {
@@ -122,7 +133,7 @@ class ThemeInstaller(private val context: Context) {
             } catch (e: Exception) {
             }
         }
-    }
+    }.flowOn(Dispatchers.IO)
     
     fun uninstallTheme(packageName: String): Flow<InstallResult> = callbackFlow {
         val uninstallAction = "com.android.axion.axthemestore.UNINSTALL_COMPLETE"

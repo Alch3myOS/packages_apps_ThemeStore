@@ -28,6 +28,8 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -128,7 +130,7 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
             arguments = listOf(navArgument("themeId") { type = NavType.StringType })
         ) { backStackEntry ->
             val themeId = backStackEntry.arguments?.getString("themeId")
-            val uiState = viewModel.uiState.value
+            val uiState by viewModel.uiState.collectAsState()
             val theme = uiState.themes.find { it.id == themeId }
 
             theme?.let {

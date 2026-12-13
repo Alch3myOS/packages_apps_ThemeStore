@@ -304,6 +304,7 @@ class ThemeEngineProxy(private val context: Context) {
                     Log.w(TAG, "Failed to disable overlay: $oldPkg", e)
                 }
             }
+            workerHandler.removeCallbacksAndMessages(null)
             packageName ?: return
             workerHandler.postDelayed({
                 try {

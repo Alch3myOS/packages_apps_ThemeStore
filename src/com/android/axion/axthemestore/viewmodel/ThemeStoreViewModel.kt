@@ -207,11 +207,10 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                         categoryThemes[target] == packageName
                     }
                     
+                    val installedVersion = repository.getInstalledVersionCode(packageName) ?: theme.versionCode
                     when {
-                        isAnyComponentActive -> ThemeInstallState.Installed(theme.versionCode)
-                        isInstalled -> ThemeInstallState.InstalledInactive(
-                            repository.getInstalledVersionCode(packageName) ?: theme.versionCode
-                        )
+                        isAnyComponentActive -> ThemeInstallState.Installed(installedVersion)
+                        isInstalled -> ThemeInstallState.InstalledInactive(installedVersion)
                         else -> ThemeInstallState.NotInstalled
                     }
                 }
@@ -624,7 +623,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         val pending = _pendingComponentChanges.value[themeId] ?: return
         
         viewModelScope.launch {
-                val overlay = theme.overlays.first()
+                val overlay = theme.overlays.firstOrNull() ?: return@launch
                 val success = themeEngineProxy.applyThemeComponents(overlay.packageName, pending.toList())
                 
                 if (success) {
