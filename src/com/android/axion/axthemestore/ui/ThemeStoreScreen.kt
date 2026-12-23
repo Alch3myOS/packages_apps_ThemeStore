@@ -22,8 +22,8 @@
 
 package com.android.axion.axthemestore.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.*
@@ -31,8 +31,14 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
@@ -40,6 +46,7 @@ import androidx.compose.material3.*
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -49,9 +56,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -74,9 +83,7 @@ import com.android.axion.axthemestore.data.ThumbnailPreloader
 import com.android.axion.compose.scaffold.AxionScaffold
 import com.bumptech.glide.integration.compose.ExperimentalGlideComposeApi
 import com.bumptech.glide.integration.compose.GlideImage
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withContext
 
 @Composable
 fun ThemeStoreScreen(
@@ -88,10 +95,19 @@ fun ThemeStoreScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val themeStates by viewModel.themeStates.collectAsStateWithLifecycle()
     
-    var searchQuery by remember { mutableStateOf("") }
-    var isSearchActive by remember { mutableStateOf(false) }
-    
-    Scaffold { paddingValues ->
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var isSearchActive by rememberSaveable { mutableStateOf(false) }
+    val leaveSearch = {
+        isSearchActive = false
+        searchQuery = ""
+        viewModel.searchThemes("")
+    }
+    BackHandler(enabled = isSearchActive, onBack = leaveSearch)
+    LaunchedEffect(Unit) {
+        if (searchQuery != uiState.searchQuery) viewModel.searchThemes(searchQuery)
+    }
+
+    Scaffold(containerColor = MaterialTheme.colorScheme.surfaceBright) { paddingValues ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -105,21 +121,22 @@ fun ThemeStoreScreen(
                         searchQuery = it
                         viewModel.searchThemes(it)
                     },
-                    onBack = { 
-                        isSearchActive = false
-                        searchQuery = ""
-                        viewModel.searchThemes("")
+                    onBack = leaveSearch,
+                    themes = remember(uiState.themes, uiState.categories, uiState.searchQuery) {
+                        viewModel.getFilteredThemes()
                     },
-                    themes = viewModel.getFilteredThemes(),
                     themeStates = themeStates,
-                    onThemeClick = onThemeClick
+                    onThemeClick = {
+                        viewModel.rememberSearch()
+                        onThemeClick(it)
+                    }
                 )
             } else {
                 BrowseScreen(
                     uiState = uiState,
                     themeStates = themeStates,
                     onSearchClick = { isSearchActive = true },
-                    onRefresh = { viewModel.loadThemes(forceRefresh = true) },
+                    onRefresh = { viewModel.loadThemes(asked = true) },
                     onThemeClick = onThemeClick,
                     onNavigateToCategory = onNavigateToCategory,
 
@@ -146,30 +163,15 @@ fun CategoryThemesScreen(
         else -> category?.name ?: "Themes"
     }
 
-    val drillData by produceState<DrillDownData?>(null, uiState.themes, themeStates, categoryId) {
-        value = null
-        val start = System.currentTimeMillis()
-        val computed = withContext(Dispatchers.Default) {
-            val source = when (categoryId) {
-                "installed" -> uiState.themes.filter { theme ->
-                    val s = themeStates[theme.id]
-                    s is ThemeInstallState.Installed ||
-                            s is ThemeInstallState.InstalledInactive ||
-                            theme.isLocal
-                }
-                "local" -> uiState.themes.filter { it.isLocal }
-                else -> uiState.themes.filter { it.category == categoryId }
-            }
-            val sorted = source.sortedBy { it.name.lowercase() }
-            val grouped = sorted.groupBy { it.pack }
-            DrillDownData(
-                ungrouped = grouped[null].orEmpty(),
-                packs = grouped.filterKeys { it != null }.toSortedMap(compareBy { it!!.lowercase() }),
-            )
-        }
-        val elapsed = System.currentTimeMillis() - start
-        if (elapsed < 600) delay(600 - elapsed)
-        value = computed
+    val shown = remember(uiState.themes, themeStates, categoryId) {
+        when (categoryId) {
+            "installed" -> uiState.themes.filter { it.isOnPhone(themeStates[it.id]) }
+            "local" -> uiState.themes.filter { it.isLocal }
+            else -> uiState.themes.filter { it.category == categoryId }
+        }.sortedBy { it.name.lowercase() }
+    }
+    val packs = remember(shown) {
+        shown.groupBy { it.pack }.toSortedMap(compareBy(nullsFirst<String>()) { it?.lowercase() })
     }
 
     AxionScaffold(
@@ -182,37 +184,29 @@ fun CategoryThemesScreen(
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            Crossfade(
-                targetState = drillData,
-                label = "drill_down_transition",
-                modifier = Modifier.fillMaxSize(),
-            ) { data ->
-                when {
-                    uiState.isLoading -> LoadingState()
-                    uiState.error != null -> ErrorState(
-                        message = uiState.error!!,
-                        onRetry = { viewModel.loadThemes(forceRefresh = true) },
-                    )
-                    data == null -> LoadingState()
-                    data.isEmpty -> EmptyState(isSearching = false)
-                    else -> Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        ThemeItemRows(
-                            themes = data.ungrouped,
-                            themeStates = themeStates,
-                            onThemeClick = onThemeClick,
-                        )
-                        data.packs.forEach { (pack, packThemes) ->
-                            PackHeader(pack!!)
-                            ThemeItemRows(
-                                themes = packThemes,
-                                themeStates = themeStates,
-                                onThemeClick = onThemeClick,
+            when {
+                uiState.isLoading -> LoadingState()
+                shown.isEmpty() -> EmptyState(isSearching = false)
+                else -> LazyVerticalGrid(
+                    columns = GridCells.Fixed(3),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    packs.forEach { (pack, themes) ->
+                        if (pack != null) {
+                            item(key = "pack:$pack", span = { GridItemSpan(maxLineSpan) }) {
+                                PackHeader(pack)
+                            }
+                        }
+                        items(themes, key = { it.id }) { theme ->
+                            RailThemeCard(
+                                theme = theme,
+                                installState = themeStates[theme.id]
+                                    ?: ThemeInstallState.NotInstalled,
+                                onClick = { onThemeClick(theme) },
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -233,7 +227,8 @@ private fun SearchScreen(
     onThemeClick: (Theme) -> Unit
 ) {
     val focusRequester = remember { FocusRequester() }
-    
+    val focusManager = LocalFocusManager.current
+
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -261,6 +256,11 @@ private fun SearchScreen(
                     ) 
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = {
+                    viewModel.rememberSearch()
+                    focusManager.clearFocus()
+                }),
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                     unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -395,7 +395,7 @@ private fun SearchScreen(
     }
     
     LaunchedEffect(Unit) {
-        focusRequester.requestFocus()
+        if (searchQuery.isEmpty()) focusRequester.requestFocus()
     }
 }
 
@@ -430,11 +430,15 @@ private fun BrowseScreen(
                             contentDescription = stringResource(R.string.search),
                         )
                     }
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = stringResource(R.string.refresh),
-                        )
+                    IconButton(onClick = onRefresh, enabled = !uiState.isRefreshing) {
+                        if (uiState.isRefreshing) {
+                            LoadingIndicator(modifier = Modifier.size(32.dp))
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = stringResource(R.string.refresh),
+                            )
+                        }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -448,32 +452,24 @@ private fun BrowseScreen(
         Box(modifier = Modifier.padding(innerPadding)) {
             when {
                 uiState.isLoading -> LoadingState()
-                uiState.error != null -> ErrorState(
-                    message = uiState.error!!,
-                    onRetry = onRefresh,
-                )
                 uiState.themes.isEmpty() -> EmptyState(isSearching = false)
                 else -> DashboardContent(
                     uiState = uiState,
                     themeStates = themeStates,
                     onThemeClick = onThemeClick,
                     onNavigateToCategory = onNavigateToCategory,
+                    onRetry = onRefresh,
                 )
             }
         }
     }
 }
 
-private const val RAIL_LIMIT = 6
 private const val SECTION_LIMIT = 9
 private val RAIL_CARD_WIDTH = 120.dp
 
-private data class DrillDownData(
-    val ungrouped: List<Theme>,
-    val packs: Map<String?, List<Theme>>,
-) {
-    val isEmpty: Boolean get() = ungrouped.isEmpty() && packs.isEmpty()
-}
+private fun Theme.isOnPhone(state: ThemeInstallState?) =
+    state is ThemeInstallState.Installed || state is ThemeInstallState.InstalledInactive || isLocal
 
 private data class ThemePreviewMeta(
     val packageName: String,
@@ -488,21 +484,14 @@ private fun DashboardContent(
     themeStates: Map<String, ThemeInstallState>,
     onThemeClick: (Theme) -> Unit,
     onNavigateToCategory: (String) -> Unit,
+    onRetry: () -> Unit,
 ) {
     val themesByCategory = remember(uiState.themes) {
         uiState.themes.groupBy { it.category }
             .mapValues { (_, list) -> list.sortedBy { it.name.lowercase() } }
     }
     val installedThemes = remember(uiState.themes, themeStates) {
-        uiState.themes.filter { theme ->
-            val s = themeStates[theme.id]
-            s is ThemeInstallState.Installed ||
-                    s is ThemeInstallState.InstalledInactive ||
-                    theme.isLocal
-        }.sortedBy { it.name.lowercase() }
-    }
-    val featuredThemes = remember(uiState.themes) {
-        uiState.themes.shuffled().take(RAIL_LIMIT)
+        uiState.themes.filter { it.isOnPhone(themeStates[it.id]) }.sortedBy { it.name.lowercase() }
     }
     val categoriesWithThemes = remember(uiState.categories, themesByCategory) {
         uiState.categories.filter { cat -> (themesByCategory[cat.id] ?: emptyList()).isNotEmpty() }
@@ -514,9 +503,12 @@ private fun DashboardContent(
             .verticalScroll(rememberScrollState())
             .padding(vertical = 8.dp),
     ) {
-        if (featuredThemes.isNotEmpty()) {
+        if (uiState.isOffline && !uiState.hasStoreThemes) {
+            OfflineNote(onRetry)
+        }
+        if (uiState.featured.isNotEmpty()) {
             FeaturedCarousel(
-                themes = featuredThemes,
+                themes = uiState.featured,
                 onThemeClick = onThemeClick,
             )
         }
@@ -831,32 +823,6 @@ private fun ThemePreviewBox(theme: Theme, transparentBg: Boolean = false) {
 }
 
 @Composable
-private fun ThemeItemRows(
-    themes: List<Theme>,
-    themeStates: Map<String, ThemeInstallState>,
-    onThemeClick: (Theme) -> Unit,
-) {
-    themes.chunked(3).forEach { rowThemes ->
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            rowThemes.forEach { theme ->
-                RailThemeCard(
-                    theme = theme,
-                    installState = themeStates[theme.id] ?: ThemeInstallState.NotInstalled,
-                    onClick = { onThemeClick(theme) },
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            repeat(3 - rowThemes.size) {
-                Spacer(modifier = Modifier.weight(1f))
-            }
-        }
-    }
-}
-
-@Composable
 private fun PackHeader(name: String) {
     Text(
         text = name,
@@ -1034,8 +1000,8 @@ private fun ThemeListItem(
                 )
                 
                 val stateText = when (installState) {
-                    is ThemeInstallState.Installed -> "Active"
-                    is ThemeInstallState.InstalledInactive -> "Installed"
+                    is ThemeInstallState.Installed -> stringResource(R.string.active)
+                    is ThemeInstallState.InstalledInactive -> stringResource(R.string.installed)
                     else -> null
                 }
                 stateText?.let {
@@ -1075,47 +1041,29 @@ private fun LoadingState() {
 }
 
 @Composable
-private fun ErrorState(
-    message: String,
-    onRetry: () -> Unit
-) {
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+private fun OfflineNote(onRetry: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .clip(MaterialTheme.shapes.large)
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(start = 16.dp, top = 12.dp, end = 8.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(32.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Default.ErrorOutline,
-                contentDescription = null,
-                modifier = Modifier.size(48.dp),
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Spacer(modifier = Modifier.height(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = stringResource(R.string.failed_to_load_themes),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.titleSmall,
             )
-            Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = message,
-                style = MaterialTheme.typography.bodyMedium,
+                text = stringResource(R.string.offline_note),
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(24.dp))
-            Button(onClick = onRetry) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = null
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(stringResource(R.string.retry))
-            }
+        }
+        TextButton(onClick = onRetry) {
+            Text(stringResource(R.string.retry))
         }
     }
 }

@@ -39,6 +39,8 @@ class ThemeEngineProxy(private val context: Context) {
         }
         private val workerHandler: Handler by lazy { Handler(workerThread.looper) }
 
+        private val waiting = HashMap<String, Runnable>()
+
         const val SETTINGS_THEME_ENGINE_DATA = "theme_engine_data"
         private const val OVERLAY_CATEGORY_PREFIX = "android.theme.customization."
 
@@ -368,6 +370,7 @@ class ThemeEngineProxy(private val context: Context) {
         try {
             val om = context.getSystemService(OverlayManager::class.java) ?: return
             for (oldPkg in oldPackages) {
+                waiting.remove(oldPkg)?.let(workerHandler::removeCallbacks)
                 try {
                     om.setEnabled(oldPkg, false, UserHandle.SYSTEM)
                     Log.d(TAG, "disabled overlay: $oldPkg")
@@ -375,16 +378,19 @@ class ThemeEngineProxy(private val context: Context) {
                     Log.w(TAG, "Failed to disable overlay: $oldPkg", e)
                 }
             }
-            workerHandler.removeCallbacksAndMessages(null)
             packageName ?: return
-            workerHandler.postDelayed({
+            waiting.remove(packageName)?.let(workerHandler::removeCallbacks)
+            val enable = Runnable {
+                waiting.remove(packageName)
                 try {
                     om.setEnabledExclusiveInCategory(packageName, UserHandle.SYSTEM)
                     Log.d(TAG, "enabled overlay: $packageName")
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to enable overlay: $packageName", e)
                 }
-            }, 500)
+            }
+            waiting[packageName] = enable
+            workerHandler.postDelayed(enable, 500)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to apply overlays for $packageName", e)
         }

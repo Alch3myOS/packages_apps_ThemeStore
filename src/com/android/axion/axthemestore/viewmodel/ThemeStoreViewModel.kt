@@ -30,6 +30,7 @@ import com.android.axion.axthemestore.data.model.Theme
 import com.android.axion.axthemestore.data.model.ThemeCategory
 import com.android.axion.axthemestore.data.model.ThemeInstallState
 import com.android.axion.axthemestore.data.model.ThemeOverlay
+import com.android.axion.axthemestore.data.model.ThemesResponse
 import com.android.axion.axthemestore.data.ThumbnailPreloader
 import com.android.axion.axthemestore.data.repository.ThemeRepository
 import com.android.axion.axthemestore.download.ThemeDownloadManager
@@ -49,6 +50,8 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         private const val PREFS_NAME = "theme_store_prefs"
         private const val KEY_SEARCH_HISTORY = "search_history"
         private const val MAX_SEARCH_HISTORY = 10
+        private const val FEATURED = 6
+        private const val LOCAL = "local"
     }
     
     private val repository = ThemeRepository(application)
@@ -78,6 +81,9 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
     
+    private var catalog: ThemesResponse? = null
+    private var loading: Job? = null
+
     private val _customBackAnimation = MutableStateFlow(ArrowConfig(style = ArrowConfig.CUSTOM))
     val customBackAnimation: StateFlow<ArrowConfig> = _customBackAnimation.asStateFlow()
 
@@ -101,100 +107,76 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         _categoryThemes.value = cats
     }
 
-    fun loadThemes(forceRefresh: Boolean = false) {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, error = null) }
-
-            val fetchResult = withContext(Dispatchers.IO) {
-                repository.fetchThemes(forceRefresh)
+    fun loadThemes(asked: Boolean = false) {
+        loading?.cancel()
+        loading = viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshing = true) }
+            if (catalog == null) {
+                catalog = withContext(Dispatchers.IO) { repository.cachedThemes() }
+                showThemes()
             }
-            fetchResult.fold(
-                onSuccess = { response ->
-                    val storePackages = response.themes
-                        .flatMap { it.overlays }
-                        .map { it.packageName }
-                        .toSet()
 
-                    val thirdPartyThemes = withContext(Dispatchers.IO) {
-                        repository.getInstalledThirdPartyThemes(storePackages)
-                    }
-
-                    val allThemes = response.themes + BackAnimations.themes + thirdPartyThemes
-                    
-                    val baseCategories = response.categories
-
-                    val extraCategories = (BackAnimations.themes + thirdPartyThemes)
-                        .map { it.category }
-                        .distinct()
-                        .filter { cat -> cat != "local" && baseCategories.none { it.id == cat } }
-                        .map { cat ->
-                            ThemeCategory(
-                                id = cat,
-                                name = cat.replace('_', ' ')
-                                    .split(' ')
-                                    .joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } },
-                                icon = "palette"
-                            )
-                        }
-
-                    val categories = (baseCategories + extraCategories).let { cats ->
-                        if (thirdPartyThemes.any { it.category == "local" }) {
-                            cats + ThemeCategory(id = "local", name = "Installed", icon = "category")
-                        } else cats
-                    }
-                    
-                    _uiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            themes = allThemes,
-                            categories = categories,
-                            error = null
-                        )
-                    }
-                    updateInstallStates(allThemes)
-
-                    refreshComponentStates()
-                    ThumbnailPreloader.preload(getApplication(), allThemes)
-                },
-                onFailure = { error ->
-                    Log.e(TAG, "Failed to load themes, entering offline mode", error)
-
-                    val thirdPartyThemes = withContext(Dispatchers.IO) {
-                        repository.getInstalledThirdPartyThemes(emptySet())
-                    }
-
-                    val offlineThemes = BackAnimations.themes + thirdPartyThemes
-
-                    val offlineCategories = offlineThemes
-                        .map { it.category }
-                        .distinct()
-                        .map { cat ->
-                            ThemeCategory(
-                                id = cat,
-                                name = cat.replace('_', ' ')
-                                    .split(' ')
-                                    .joinToString(" ") { part ->
-                                        part.replaceFirstChar { c -> c.uppercase() }
-                                    },
-                                icon = "palette"
-                            )
-                        }
-
-                    _uiState.update { state ->
-                        state.copy(
-                            isLoading = false,
-                            themes = offlineThemes,
-                            categories = offlineCategories,
-                            error = null
-                        )
-                    }
-                    updateInstallStates(offlineThemes)
-                    refreshComponentStates()
-                    ThumbnailPreloader.preload(getApplication(), thirdPartyThemes)
-                }
-            )
-
+            val fetched = withContext(Dispatchers.IO) { repository.fetchThemes() }
+            fetched.onSuccess { catalog = it }
+            showThemes()
+            _uiState.update { it.copy(isRefreshing = false, isOffline = fetched.isFailure) }
+            if (asked && fetched.isFailure) toast(R.string.refresh_failed)
         }
+    }
+
+    fun onPackagesChanged() {
+        viewModelScope.launch { showThemes() }
+        loadIconPacks()
+    }
+
+    private suspend fun showThemes() {
+        val store = catalog
+        val storeThemes = store?.themes.orEmpty()
+        val local = withContext(Dispatchers.IO) {
+            BackAnimations.themes + repository.getInstalledThirdPartyThemes(
+                storeThemes.flatMap { it.overlays }.map { it.packageName }.toSet()
+            )
+        }
+        val themes = storeThemes + local
+
+        val known = store?.categories.orEmpty()
+        val others = local.map { it.category }.distinct()
+            .filter { cat -> cat != LOCAL && known.none { it.id == cat } }
+            .map { cat ->
+                ThemeCategory(
+                    id = cat,
+                    name = cat.split('_').joinToString(" ") { part ->
+                        part.replaceFirstChar { c -> c.uppercase() }
+                    },
+                    icon = "palette"
+                )
+            }
+        val installed = if (local.any { it.category == LOCAL }) {
+            listOf(ThemeCategory(id = LOCAL, name = "Installed", icon = "category"))
+        } else emptyList()
+
+        _uiState.update { state ->
+            state.copy(
+                isLoading = false,
+                themes = themes,
+                categories = known + others + installed,
+                featured = if (store == null) emptyList() else featured(state.featured, themes),
+                hasStoreThemes = store != null
+            )
+        }
+        updateInstallStates(themes)
+        refreshComponentStates()
+        ThumbnailPreloader.preload(getApplication(), themes)
+    }
+
+    private fun featured(shown: List<Theme>, themes: List<Theme>): List<Theme> {
+        val byId = themes.associateBy { it.id }
+        val kept = shown.mapNotNull { byId[it.id] }
+        return kept + (themes - kept.toSet()).shuffled().take(FEATURED - kept.size)
+    }
+
+    private fun toast(text: Int) {
+        Toast.makeText(getApplication(), text, Toast.LENGTH_LONG).show()
     }
 
     fun checkInstallStates() {
@@ -207,81 +189,69 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
     
-    private suspend fun updateInstallStates(themes: List<Theme>) = withContext(Dispatchers.IO) {
+    private inner class InUse {
         val enabledThemes = themeEngineProxy.getEnabledThemes()
         val categoryThemes = themeEngineProxy.getCategoryThemes()
         val backAnimation = themeEngineProxy.getBackAnimation()
-
-        val states = themes.associate { theme ->
-            val state = when {
-                theme.backAnimation != null ->
-                    if (theme.backAnimation == backAnimation) {
-                        ThemeInstallState.Installed(theme.versionCode)
-                    } else {
-                        ThemeInstallState.NotInstalled
-                    }
-                theme.isUnified && theme.overlays.isNotEmpty() -> {
-                    val packageName = theme.overlays.first().packageName
-                    val isInstalled = repository.isThemeInstalled(packageName)
-                    val targets = theme.overlays.first().targets
-                    val isAnyComponentActive = targets.any { target ->
-                        categoryThemes[target] == packageName
-                    }
-                    
-                    val installedVersion = repository.getInstalledVersionCode(packageName) ?: theme.versionCode
-                    when {
-                        isAnyComponentActive -> ThemeInstallState.Installed(installedVersion)
-                        isInstalled -> ThemeInstallState.InstalledInactive(installedVersion)
-                        else -> ThemeInstallState.NotInstalled
-                    }
-                }
-                else -> {
-                    val installedOverlays = theme.overlays.filter { overlay ->
-                        repository.isThemeInstalled(overlay.packageName)
-                    }.map { it.componentId }.toSet()
-
-                    val isAnyActive = theme.overlays.any { overlay ->
-                        enabledThemes[overlay.componentId] == overlay.packageName
-                                || categoryThemes[overlay.componentId] == overlay.packageName
-                    }
-                    
-                    when {
-                        installedOverlays.isEmpty() -> ThemeInstallState.NotInstalled
-                        installedOverlays.size == theme.overlays.size -> {
-                            val firstOverlay = theme.overlays.first()
-                            val installedVersion = repository.getInstalledVersionCode(firstOverlay.packageName)
-                                ?: theme.versionCode
-                            
-                            if (isAnyActive) {
-                                ThemeInstallState.Installed(installedVersion)
-                            } else {
-                                ThemeInstallState.InstalledInactive(installedVersion)
-                            }
-                        }
-                        else -> ThemeInstallState.PartiallyInstalled(installedOverlays, theme.overlays.size)
-                    }
-                }
-            }
-            theme.id to state
-        }
-        _themeStates.value = states
-        
-        val installedCount = states.values.count { 
-            it is ThemeInstallState.Installed || it is ThemeInstallState.InstalledInactive 
-        }
-        Log.d("ThemeStoreViewModel", "Updated install states: $installedCount installed themes out of ${themes.size} total")
     }
-    
+
+    private fun stateOf(theme: Theme, inUse: InUse): ThemeInstallState {
+        if (theme.backAnimation != null) {
+            return if (theme.backAnimation == inUse.backAnimation) {
+                ThemeInstallState.Installed(theme.versionCode)
+            } else {
+                ThemeInstallState.NotInstalled
+            }
+        }
+
+        val overlays = if (theme.isUnified) theme.overlays.take(1) else theme.overlays
+        val versions = overlays.associateWith { repository.getInstalledVersionCode(it.packageName) }
+        val installed = versions.filterValues { it != null }.keys
+        val isActive = overlays.any { overlay ->
+            if (theme.isUnified) {
+                overlay.targets.any { inUse.categoryThemes[it] == overlay.packageName }
+            } else {
+                inUse.enabledThemes[overlay.componentId] == overlay.packageName ||
+                    inUse.categoryThemes[overlay.componentId] == overlay.packageName
+            }
+        }
+        val version = overlays.firstOrNull()?.let(versions::get) ?: theme.versionCode
+        return when {
+            installed.isEmpty() -> ThemeInstallState.NotInstalled
+            installed.size < overlays.size -> ThemeInstallState.PartiallyInstalled(
+                installed.map { it.componentId }.toSet(), overlays.size
+            )
+            isActive -> ThemeInstallState.Installed(version)
+            else -> ThemeInstallState.InstalledInactive(version)
+        }
+    }
+
+    private suspend fun updateInstallStates(themes: List<Theme>) {
+        val states = withContext(Dispatchers.IO) {
+            val inUse = InUse()
+            themes.associate { it.id to stateOf(it, inUse) }
+        }
+        _themeStates.update { shown ->
+            states.mapValues { (id, state) -> shown[id]?.takeIf { it.isBusy } ?: state }
+        }
+    }
+
+    private suspend fun showState(theme: Theme) {
+        val state = withContext(Dispatchers.IO) { stateOf(theme, InUse()) }
+        _themeStates.update { it + (theme.id to state) }
+    }
+
     fun filterByCategory(categoryId: String?) {
         _uiState.update { it.copy(selectedCategory = categoryId) }
     }
     
     fun searchThemes(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
-        
-        if (query.trim().length >= 2) {
-            saveSearchQuery(query.trim())
-        }
+    }
+
+    fun rememberSearch() {
+        val query = _uiState.value.searchQuery.trim()
+        if (query.length >= 2) saveSearchQuery(query)
     }
     
     fun getFilteredThemes(ignoreSearchQuery: Boolean = false): List<Theme> {
@@ -293,11 +263,15 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         }
         
         if (!ignoreSearchQuery && state.searchQuery.isNotBlank()) {
-            val query = state.searchQuery.lowercase()
+            val words = state.searchQuery.lowercase().split(' ', '_').filter { it.isNotEmpty() }
+            val categories = state.categories.associate { it.id to it.name }
             themes = themes.filter { theme ->
-                theme.name.lowercase().contains(query) ||
-                theme.description.lowercase().contains(query) ||
-                theme.author.lowercase().contains(query)
+                val text = buildString {
+                    append(theme.name).append(' ').append(theme.description).append(' ')
+                    append(theme.author).append(' ').append(categories[theme.category])
+                    theme.tags.forEach { append(' ').append(it) }
+                }.lowercase()
+                words.all { text.contains(it) }
             }
         }
         
@@ -322,12 +296,12 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
             val downloadedFiles = mutableMapOf<String, java.io.File>()
             
             for ((index, overlay) in overlaysToDownload.withIndex()) {
-                val progress = index.toFloat() / overlaysToDownload.size
-                _themeStates.update { 
-                    it + (theme.id to ThemeInstallState.Downloading(progress, overlay.componentId)) 
+                val file = downloadOverlay(theme.id, overlay) { done ->
+                    val progress = (index + done) / overlaysToDownload.size
+                    _themeStates.update {
+                        it + (theme.id to ThemeInstallState.Downloading(progress, theme.name))
+                    }
                 }
-                
-                val file = downloadOverlay(theme.id, overlay)
                 if (file == null) {
                     _themeStates.update { 
                         it + (theme.id to ThemeInstallState.Error("Failed to download ${overlay.componentId}")) 
@@ -341,6 +315,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                 it + (theme.id to ThemeInstallState.Downloaded(downloadedFiles)) 
             }
             Log.d(TAG, "Successfully downloaded theme ${theme.name}")
+            installTheme(theme)
         }
     }
 
@@ -408,11 +383,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                 }
             }
             
-            val installedVersion = theme.versionCode
-            _themeStates.update { 
-                it + (theme.id to ThemeInstallState.InstalledInactive(installedVersion)) 
-            }
-            
+            showState(_uiState.value.themes.find { it.id == theme.id } ?: theme)
             checkInstallStates()
             Log.d(TAG, "Successfully installed theme ${theme.name} - Ready to apply")
         }
@@ -453,9 +424,14 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         return targetOrder.filter { it in targets }
     }
 
-    private suspend fun downloadOverlay(themeId: String, overlay: ThemeOverlay): java.io.File? {
+    private suspend fun downloadOverlay(
+        themeId: String,
+        overlay: ThemeOverlay,
+        onProgress: (Float) -> Unit
+    ): java.io.File? {
         var resultFile: java.io.File? = null
-        
+        onProgress(0f)
+
         downloadManager.downloadTheme(
             "${themeId}_${overlay.componentId}", 
             overlay.downloadUrl
@@ -463,6 +439,10 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
             when (state) {
                 is ThemeDownloadManager.DownloadState.Success -> {
                     resultFile = state.file
+                }
+                is ThemeDownloadManager.DownloadState.Progress -> {
+                    val total = maxOf(state.totalBytes, overlay.fileSize)
+                    if (total > 0) onProgress((state.bytesDownloaded.toFloat() / total).coerceAtMost(1f))
                 }
                 is ThemeDownloadManager.DownloadState.Error -> {
                     Log.e(TAG, "Download failed for ${overlay.componentId}", state.exception)
@@ -495,6 +475,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                 val packageName = theme.overlays.first().packageName
                 themeEngineProxy.clearIconTheme()
                 themeEngineProxy.clearCategoryThemesForPackage(packageName)
+                clearPendingChanges(theme.id)
             } else {
                 for (overlay in theme.overlays) {
                     themeEngineProxy.clearCategoryTheme(overlay.componentId)
@@ -598,7 +579,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
             val app = getApplication<Application>()
             val file = withContext(Dispatchers.IO) { BackAnimations.savePicture(app, uri) }
             if (file == null) {
-                Toast.makeText(app, R.string.back_custom_picture_failed, Toast.LENGTH_LONG).show()
+                toast(R.string.back_custom_picture_failed)
                 return@launch
             }
             showCustomBackAnimation(_customBackAnimation.value.copy(picture = file))
@@ -623,13 +604,12 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
             if (theme.isUnified) {
                 val overlay = theme.overlays.first()
 
-                val targetsToApply = _pendingComponentChanges.value[theme.id] 
-                    ?: emptySet()
+                val targetsToApply = _pendingComponentChanges.value[theme.id]
+                    ?: overlay.targets.toSet()
 
                 if (targetsToApply.isNotEmpty()) {
                     if (themeEngineProxy.applyThemeComponents(overlay.packageName, targetsToApply.toList())) {
-                        _pendingComponentChanges.update { it - theme.id }
-                        
+                        clearPendingChanges(theme.id)
                         refreshComponentStates()
                         updateInstallStates(_uiState.value.themes)
                         Log.d(TAG, "Applied unified theme components: ${theme.name}")
@@ -678,7 +658,7 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                 currentCategoryThemes[componentId] == themePackage
             }.intersect(theme.overlays.firstOrNull()?.targets?.toSet() ?: emptySet())
         } else {
-            emptySet()
+            theme.overlays.firstOrNull()?.targets?.toSet() ?: emptySet()
         }.also { initial ->
             _initialComponentStates.update { it + (themeId to initial) }
         }
@@ -714,7 +694,12 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         
         val themeId = theme.id
         val pending = _pendingComponentChanges.value[themeId] ?: return
-        
+
+        if (pending.isEmpty()) {
+            disableTheme(theme)
+            return
+        }
+
         viewModelScope.launch {
                 val overlay = theme.overlays.firstOrNull() ?: return@launch
                 val success = themeEngineProxy.applyThemeComponents(overlay.packageName, pending.toList())
@@ -782,27 +767,9 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
     }
     
     fun clearError(themeId: String) {
-        val currentState = _themeStates.value[themeId]
-        if (currentState is ThemeInstallState.Error) {
-            val theme = _uiState.value.themes.find { it.id == themeId }
-            if (theme?.backAnimation != null) {
-                checkInstallStates()
-                return
-            }
-            theme?.let {
-                val installedOverlays = it.overlays.filter { overlay ->
-                    repository.isThemeInstalled(overlay.packageName)
-                }.map { overlay -> overlay.componentId }.toSet()
-                
-                val newState = when {
-                    installedOverlays.isEmpty() -> ThemeInstallState.NotInstalled
-                    installedOverlays.size == it.overlays.size -> 
-                        ThemeInstallState.Installed(it.versionCode)
-                    else -> ThemeInstallState.PartiallyInstalled(installedOverlays, it.overlays.size)
-                }
-                _themeStates.update { states -> states + (themeId to newState) }
-            }
-        }
+        val theme = _uiState.value.themes.find { it.id == themeId } ?: return
+        if (_themeStates.value[themeId] !is ThemeInstallState.Error) return
+        viewModelScope.launch { showState(theme) }
     }
 
     fun loadIconPacks() {
@@ -938,7 +905,10 @@ data class ThemeStoreUiState(
     val categories: List<ThemeCategory> = emptyList(),
     val selectedCategory: String? = null,
     val searchQuery: String = "",
-    val error: String? = null,
+    val isRefreshing: Boolean = false,
+    val isOffline: Boolean = false,
+    val hasStoreThemes: Boolean = false,
+    val featured: List<Theme> = emptyList(),
     val iconPacks: List<IconPack> = emptyList(),
     val currentIconPack: String? = null,
     val themedIconStyle: String = ThemeEngineProxy.Companion.ThemedIconStyle.AXION,

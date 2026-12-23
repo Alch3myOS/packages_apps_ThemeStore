@@ -77,6 +77,7 @@ fun ThemeDetailScreen(
     val installState = themeStates[theme.id] ?: ThemeInstallState.NotInstalled
     val pendingChanges by viewModel.pendingComponentChanges.collectAsStateWithLifecycle()
     val hasPendingChanges = pendingChanges.containsKey(theme.id)
+    val nothingPicked = pendingChanges[theme.id]?.isEmpty() == true
     
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -119,6 +120,7 @@ fun ThemeDetailScreen(
                         theme = theme,
                         installState = installState,
                         hasPendingChanges = hasPendingChanges,
+                        canApply = !nothingPicked,
                         onDownloadClick = { viewModel.downloadTheme(theme) },
                         onInstallClick = { viewModel.installTheme(theme) },
                         onApplyClick = { viewModel.applyTheme(theme) },
@@ -151,15 +153,7 @@ fun ThemeDetailScreen(
                 modifier = Modifier.padding(16.dp)
             ) {
                 Text(
-                    text = theme.name,
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                
-                Spacer(modifier = Modifier.height(4.dp))
-                
-                Text(
-                    text = "by ${theme.author}",
+                    text = stringResource(R.string.theme_by, theme.author),
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -201,7 +195,7 @@ fun ThemeDetailScreen(
                     val pendingChanges by viewModel.pendingComponentChanges.collectAsStateWithLifecycle()
                     val hasPending = pendingChanges.containsKey(theme.id)
                     
-                    if (overlay.targets.isNotEmpty()) {
+                    if (overlay.targets.size > 1) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -229,15 +223,15 @@ fun ThemeDetailScreen(
                             val pendingSet = pendingChanges[theme.id]
                             val isEnabled = when {
                                 pendingSet != null -> pendingSet.contains(target)
-                                isFromThisTheme -> true
-                                else -> false
+                                isThisThemeActive -> isFromThisTheme
+                                else -> true
                             }
                             
                             ComponentSelectionItem(
                                 componentId = target,
                                 isEnabled = isEnabled,
                                 isToggleable = isInstalled,
-                                currentSource = if (!isFromThisTheme && currentThemePkg != null) {
+                                currentSource = if (!isEnabled && !isFromThisTheme && currentThemePkg != null) {
                                     currentThemePkg.substringAfterLast('.')
                                 } else null,
                                 onToggle = { enabled ->
@@ -248,6 +242,7 @@ fun ThemeDetailScreen(
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                         }
+                        Spacer(modifier = Modifier.height(20.dp))
                     }
                 } else if (theme.overlays.isNotEmpty() && !theme.isUiStyle) {
                     Text(
@@ -316,7 +311,7 @@ private fun TagChip(tag: String) {
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         Text(
-            text = tag,
+            text = tag.replace('_', ' '),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSecondaryContainer
         )
@@ -336,12 +331,12 @@ private fun ComponentOverlayItem(overlay: ThemeOverlay) {
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = overlay.componentId.replaceFirstChar { it.uppercase() },
+                text = getComponentDisplayName(overlay.componentId),
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium
             )
             Text(
-                text = overlay.targetPackage,
+                text = getComponentDescription(overlay.componentId),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -399,8 +394,13 @@ private fun UnifiedComponentItem(
     }
 }
 
+private const val OVERLAY_CATEGORY_PREFIX = "android.theme.customization."
+
 private fun getComponentDisplayName(componentId: String): String {
-    return when (componentId) {
+    val id = componentId.removePrefix(OVERLAY_CATEGORY_PREFIX)
+    return when (id) {
+        "icon_pack.android" -> "System Icons"
+        "icon_pack.systemui" -> "Status Bar and Quick Settings Icons"
         "statusbar_wifi", "wifi" -> "WiFi Icons"
         "statusbar_signal", "signal" -> "Signal Icons"
         "android" -> "Android Framework"
@@ -408,12 +408,14 @@ private fun getComponentDisplayName(componentId: String): String {
         "ui_qs" -> "QuickSettings Style"
         "ui_volume" -> "Volume Panel Style"
         "ui_style" -> "UI Style"
-        else -> componentId.replaceFirstChar { it.uppercase() }
+        else -> id.split('_', '.').joinToString(" ") { it.replaceFirstChar { c -> c.uppercase() } }
     }
 }
 
 private fun getComponentDescription(componentId: String): String {
-    return when (componentId) {
+    return when (componentId.removePrefix(OVERLAY_CATEGORY_PREFIX)) {
+        "icon_pack.android" -> "Icons that apps and settings share"
+        "icon_pack.systemui" -> "Icons of the status bar and the tiles"
         "statusbar_wifi", "wifi" -> "WiFi signal indicators in status bar"
         "statusbar_signal", "signal" -> "Mobile network indicators in status bar"
         "android" -> "Core Android framework icons"
@@ -490,6 +492,7 @@ private fun InstallSection(
     theme: Theme,
     installState: ThemeInstallState,
     hasPendingChanges: Boolean,
+    canApply: Boolean,
     onDownloadClick: () -> Unit,
     onInstallClick: () -> Unit,
     onApplyClick: () -> Unit,
@@ -601,12 +604,6 @@ private fun InstallSection(
             is ThemeInstallState.InstalledInactive -> {
                 val hasUpdate = theme.hasUpdate(installState.installedVersionCode)
                 
-                val hasSelection = if (theme.isUnified) {
-                    hasPendingChanges
-                } else {
-                    true 
-                }
-
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (hasUpdate) {
                         Button(
@@ -630,7 +627,7 @@ private fun InstallSection(
                         Button(
                             onClick = onApplyClick,
                             modifier = Modifier.weight(1f),
-                            enabled = hasSelection
+                            enabled = canApply
                         ) {
                             Text(stringResource(R.string.apply))
                         }

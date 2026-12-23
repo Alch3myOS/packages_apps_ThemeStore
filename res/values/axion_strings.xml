@@ -88,5 +88,9 @@
     <string name="remove">Remove</string>
     <string name="clear">Clear</string>
 
+    <string name="theme_by">by %s</string>
+    <string name="offline_note">These are the ones on your phone. Check your internet and try again.</string>
+    <string name="refresh_failed">Couldn\u2019t refresh. Check your internet and try again.</string>
+
     <string name="default_ui_style">Default (Axion)</string>
 </resources>

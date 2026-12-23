@@ -98,6 +98,9 @@ sealed class ThemeInstallState {
     data class Downloading(val progress: Float, val currentOverlay: String) : ThemeInstallState()
     data object Installing : ThemeInstallState()
     data class Error(val message: String) : ThemeInstallState()
+
+    val isBusy: Boolean
+        get() = this is Downloading || this is Downloaded || this is Installing
 }
 
 sealed class OverlayInstallState {

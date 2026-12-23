@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.*
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavType
 import androidx.navigation.compose.*
 import androidx.navigation.navArgument
@@ -59,8 +60,7 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
     DisposableEffect(context) {
         val packageReceiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context?, intent: Intent?) {
-                viewModel.loadThemes(forceRefresh = true)
-                viewModel.loadIconPacks()
+                viewModel.onPackagesChanged()
             }
         }
         
@@ -77,6 +77,11 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
         }
     }
     
+    val open: (String) -> Unit = { route -> navController.navigate(route) { launchSingleTop = true } }
+    val close: (NavBackStackEntry) -> Unit = { page ->
+        if (navController.currentBackStackEntry?.id == page.id) navController.popBackStack()
+    }
+
     val motionScheme = MaterialTheme.motionScheme
     NavHost(
         navController = navController,
@@ -90,21 +95,21 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
             ThemeStoreScreen(
                 viewModel = viewModel,
                 onThemeClick = { theme ->
-                    navController.navigate("detail/${theme.id}")
+                    open("detail/${theme.id}")
                 },
                 onNavigateToCategory = { categoryId ->
-                    navController.navigate("category/$categoryId")
+                    open("category/$categoryId")
                 },
                 onNavigateToInstalledComponents = {
-                    navController.navigate("installed_components")
+                    open("installed_components")
                 }
             )
         }
 
-        composable("installed_components") {
+        composable("installed_components") { backStackEntry ->
             InstalledComponentsScreen(
                 viewModel = viewModel,
-                onBackClick = { navController.popBackStack() }
+                onBackClick = { close(backStackEntry) }
             )
         }
 
@@ -118,9 +123,9 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
                     categoryId = it,
                     viewModel = viewModel,
                     onThemeClick = { theme ->
-                        navController.navigate("detail/${theme.id}")
+                        open("detail/${theme.id}")
                     },
-                    onBackClick = { navController.popBackStack() }
+                    onBackClick = { close(backStackEntry) }
                 )
             }
         }
@@ -137,7 +142,7 @@ fun MainScreen(viewModel: ThemeStoreViewModel) {
                 ThemeDetailScreen(
                     theme = it,
                     viewModel = viewModel,
-                    onBackClick = { navController.popBackStack() }
+                    onBackClick = { close(backStackEntry) }
                 )
             }
         }

@@ -30,6 +30,7 @@ import org.json.JSONObject
 import com.android.axion.axthemestore.data.model.IconPack
 import android.content.Intent
 import java.io.File
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -39,7 +40,6 @@ class ThemeRepository(private val context: Context) {
         private const val TAG = "ThemeRepository"
         private const val THEMES_JSON_URL =
             "https://raw.githubusercontent.com/Alch3myOS/android_vendor_themes/17/themes_v2.json"
-        private const val CACHE_DURATION_MS = 0L
         private const val CACHE_FILE_NAME = "themes_cache.json"
 
         private val THEMEPICKER_CATEGORIES = setOf(
@@ -64,75 +64,51 @@ class ThemeRepository(private val context: Context) {
         )
     }
     
-    private var cachedResponse: ThemesResponse? = null
-    private var lastFetchTime: Long = 0
-
     private val cacheFile: File
         get() = File(context.filesDir, CACHE_FILE_NAME)
 
-    suspend fun fetchThemes(forceRefresh: Boolean = false): Result<ThemesResponse> {
-        return withContext(Dispatchers.IO) {
-            val now = System.currentTimeMillis()
-            if (!forceRefresh && cachedResponse != null &&
-                (now - lastFetchTime) < CACHE_DURATION_MS) {
-                return@withContext Result.success(cachedResponse!!)
+    fun fetchThemes(): Result<ThemesResponse> {
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL("$THEMES_JSON_URL?t=${System.currentTimeMillis()}")
+            connection = url.openConnection() as HttpURLConnection
+            connection.apply {
+                requestMethod = "GET"
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/json")
+                setRequestProperty("Cache-Control", "no-cache")
             }
 
-            try {
-                val urlWithCacheBust = "$THEMES_JSON_URL?t=$now"
-                val url = URL(urlWithCacheBust)
-                val connection = url.openConnection() as HttpURLConnection
-                connection.apply {
-                    requestMethod = "GET"
-                    connectTimeout = 10000
-                    readTimeout = 10000
-                    setRequestProperty("Accept", "application/json")
-                    setRequestProperty("Cache-Control", "no-cache")
-                }
-
-                val responseCode = connection.responseCode
-                if (responseCode != HttpURLConnection.HTTP_OK) {
-                    return@withContext loadDiskCache()
-                        ?.let { Result.success(it) }
-                        ?: Result.failure(Exception("HTTP error: $responseCode"))
-                }
-
-                val jsonResponse = connection.inputStream.bufferedReader().use { it.readText() }
-                connection.disconnect()
-
-                val response = parseThemesResponse(jsonResponse)
-                cachedResponse = response
-                lastFetchTime = now
-
-                runCatching { cacheFile.writeText(jsonResponse) }
-                    .onFailure { Log.w(TAG, "Failed to persist themes cache", it) }
-
-                Log.d(TAG, "Fetched ${response.themes.size} themes")
-
-                Result.success(response)
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to fetch themes, trying disk cache", e)
-                loadDiskCache()
-                    ?.let { Result.success(it) }
-                    ?: Result.failure(e)
+            val responseCode = connection.responseCode
+            if (responseCode != HttpURLConnection.HTTP_OK) {
+                throw IOException("HTTP error: $responseCode")
             }
+
+            val jsonResponse = connection.inputStream.bufferedReader().use { it.readText() }
+            val response = parseThemesResponse(jsonResponse)
+
+            runCatching { cacheFile.writeText(jsonResponse) }
+                .onFailure { Log.w(TAG, "Failed to persist themes cache", it) }
+
+            Log.d(TAG, "Fetched ${response.themes.size} themes")
+            Result.success(response)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to fetch themes", e)
+            Result.failure(e)
+        } finally {
+            connection?.disconnect()
         }
     }
 
-    private fun loadDiskCache(): ThemesResponse? {
-        cachedResponse?.let { return it }
+    fun cachedThemes(): ThemesResponse? {
         val file = cacheFile
         if (!file.exists()) return null
-        return runCatching {
-            val response = parseThemesResponse(file.readText())
-            cachedResponse = response
-            Log.d(TAG, "Loaded ${response.themes.size} themes from disk cache")
-            response
-        }.getOrNull()
+        return runCatching { parseThemesResponse(file.readText()) }
+            .onSuccess { Log.d(TAG, "Loaded ${it.themes.size} themes from disk cache") }
+            .getOrNull()
     }
 
-    fun hasDiskCache(): Boolean = cachedResponse != null || cacheFile.exists()
-    
     private fun parseThemesResponse(jsonStr: String): ThemesResponse {
         val json = JSONObject(jsonStr)
         val version = json.optInt("version", 0)
@@ -239,38 +215,6 @@ class ThemeRepository(private val context: Context) {
         )
     }
     
-    suspend fun getThemes(forceRefresh: Boolean = false): Result<List<Theme>> {
-        return fetchThemes(forceRefresh).map { it.themes }
-    }
-    
-    suspend fun getCategories(forceRefresh: Boolean = false): Result<List<ThemeCategory>> {
-        return fetchThemes(forceRefresh).map { it.categories }
-    }
-    
-    suspend fun getThemesByCategory(
-        categoryId: String, 
-        forceRefresh: Boolean = false
-    ): Result<List<Theme>> {
-        return getThemes(forceRefresh).map { themes ->
-            themes.filter { it.category == categoryId }
-        }
-    }
-    
-    suspend fun searchThemes(
-        query: String, 
-        forceRefresh: Boolean = false
-    ): Result<List<Theme>> {
-        return getThemes(forceRefresh).map { themes ->
-            val lowerQuery = query.lowercase()
-            themes.filter { theme ->
-                theme.name.lowercase().contains(lowerQuery) ||
-                theme.description.lowercase().contains(lowerQuery) ||
-                theme.author.lowercase().contains(lowerQuery) ||
-                theme.tags.any { it.lowercase().contains(lowerQuery) }
-            }
-        }
-    }
-    
     fun getInstalledVersionCode(packageName: String): Int? {
         return try {
             val packageInfo = context.packageManager.getPackageInfo(packageName, 0)
@@ -282,11 +226,6 @@ class ThemeRepository(private val context: Context) {
     
     fun isThemeInstalled(packageName: String): Boolean {
         return getInstalledVersionCode(packageName) != null
-    }
-    
-    fun clearCache() {
-        cachedResponse = null
-        lastFetchTime = 0
     }
     
     fun getInstalledThirdPartyThemes(storeThemePackages: Set<String>): List<Theme> {
