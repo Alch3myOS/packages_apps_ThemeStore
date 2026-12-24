@@ -172,15 +172,16 @@ fun BatteryStylePreview(packageName: String, modifier: Modifier = Modifier) {
 @Composable
 fun BackGesturePreview(modifier: Modifier = Modifier) {
     val dotColor = MaterialTheme.colorScheme.onSurface
+    val motion = rememberMotion("dot_trail")
     Box(
-        modifier = modifier.drawWithContent {
-            drawDotTrail(dotColor)
+        modifier = modifier.then(motion.modifier).drawWithContent {
+            drawDotTrail(dotColor, (swing(motion.seconds) * 1.4f).coerceIn(0f, 1f))
         },
         contentAlignment = Alignment.Center,
     ) {}
 }
 
-private fun DrawScope.drawDotTrail(color: Color) {
+private fun DrawScope.drawDotTrail(color: Color, pull: Float) {
     val d = density
     val lengthPx = 12f * d
     val heightPx = 13.5f * d
@@ -188,10 +189,12 @@ private fun DrawScope.drawDotTrail(color: Color) {
     val scaleFactor = min(size.width, size.height) * 0.4f / (heightPx * 2f)
 
     val r = strokePx * scaleFactor
-    val scaledX = lengthPx * scaleFactor
-    val scaledY = heightPx * scaleFactor
-    val originX = size.width / 2f - scaledX / 2f
+    val scaledX = lengthPx * scaleFactor * pull
+    val scaledY = heightPx * scaleFactor * (.4f + .6f * pull)
+    val inPlace = size.width / 2f - lengthPx * scaleFactor / 2f
+    val originX = inPlace - size.width * .22f * (1f - pull)
     val cy = size.height / 2f
+    val color = color.copy(alpha = .35f + .65f * pull)
 
     drawCircle(color, radius = r, center = Offset(originX, cy))
     for (i in 1..3) {

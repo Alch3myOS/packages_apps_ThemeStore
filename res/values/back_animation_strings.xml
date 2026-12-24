@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     Copyright (C) 2026 Alch3myOS
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <string name="back_custom_shape">Your shape</string>
+    <string name="back_custom_chevron">Chevron</string>
+    <string name="back_custom_double">Double</string>
+    <string name="back_custom_arrow">Arrow</string>
+    <string name="back_custom_dot">Dot</string>
+    <string name="back_custom_picture">Picture</string>
+    <string name="back_custom_picture_failed">That picture can\u2019t be used. Try another one.</string>
+    <string name="back_custom_bulge">Glass bulge behind it</string>
+    <string name="back_custom_colours">Your colours</string>
+    <string name="back_custom_pulling">Pulling</string>
+    <string name="back_custom_ready">Ready</string>
+    <string name="back_custom_hue">Colour</string>
+    <string name="back_custom_strength">Strength</string>
+    <string name="back_custom_brightness">Brightness</string>
+
+    <string name="back_look_colours">Colours</string>
+    <string name="back_look_own">Its own</string>
+    <string name="back_look_wallpaper">Wallpaper</string>
+    <string name="back_look_picked">You pick</string>
+    <string name="back_look_size">Size</string>
+    <string name="back_look_small">Small</string>
+    <string name="back_look_normal">Normal</string>
+    <string name="back_look_large">Large</string>
+</resources>

@@ -272,7 +272,9 @@ private fun LocalPreviewBox(theme: Theme) {
             .background(MaterialTheme.colorScheme.surfaceContainerLow),
         contentAlignment = Alignment.Center
     ) {
-        if (resIds.isNotEmpty()) {
+        if (theme.backAnimation != null) {
+            BackAnimationPreview(theme.backAnimation, Modifier.fillMaxSize())
+        } else if (resIds.isNotEmpty()) {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,

@@ -24,10 +24,19 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.android.axion.axthemestore.ui.MainScreen
+import com.android.axion.axthemestore.ui.components.BackAnimationPicks
+import com.android.axion.axthemestore.ui.components.LocalBackAnimationPicks
 import com.android.axion.axthemestore.ui.theme.AxThemeStoreTheme
 import com.android.axion.axthemestore.viewmodel.ThemeStoreViewModel
+import com.android.systemui.backarrow.ArrowLooks
 
 class MainActivity : ComponentActivity() {
     
@@ -43,7 +52,20 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MainScreen(viewModel = viewModel)
+                    val custom by viewModel.customBackAnimation.collectAsStateWithLifecycle()
+                    val looks by viewModel.backAnimationLooks.collectAsStateWithLifecycle()
+                    val context = LocalContext.current
+                    val wallpaper =
+                        remember(context, LocalConfiguration.current) {
+                            ArrowLooks.wallpaper(context)
+                        }
+                    val picks =
+                        remember(custom, looks, wallpaper) {
+                            BackAnimationPicks(custom, looks, wallpaper)
+                        }
+                    CompositionLocalProvider(LocalBackAnimationPicks provides picks) {
+                        MainScreen(viewModel = viewModel)
+                    }
                 }
             }
         }

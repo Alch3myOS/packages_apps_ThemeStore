@@ -24,6 +24,9 @@ import android.os.HandlerThread
 import android.os.UserHandle
 import android.provider.Settings
 import android.util.Log
+import com.android.axion.axthemestore.data.model.StandardComponents
+import com.android.systemui.backarrow.ArrowConfig
+import com.android.systemui.backarrow.ArrowLooks
 import org.json.JSONObject
 
 class ThemeEngineProxy(private val context: Context) {
@@ -69,6 +72,8 @@ class ThemeEngineProxy(private val context: Context) {
 
         const val THEMED_ICON_STYLE_SETTING = "themed_icon_style"
         const val THEMED_ICONS_ENABLED_SETTING = "themed_icons"
+
+        private const val BACK_GESTURE = StandardComponents.BACK_GESTURE
     }
 
     fun getThemeConfig(): ThemeEngineConfig {
@@ -203,7 +208,10 @@ class ThemeEngineProxy(private val context: Context) {
             iconThemeTargets = targets,
             categoryThemes = newCategoryThemes
         ))
-        if (saved) syncOverlayPackagesSettings(newCategoryThemes)
+        if (saved) {
+            syncOverlayPackagesSettings(newCategoryThemes)
+            leaveBackAnimation(targets)
+        }
         return saved
     }
 
@@ -224,6 +232,7 @@ class ThemeEngineProxy(private val context: Context) {
         val saved = saveThemeConfig(updated)
         if (saved) {
             syncOverlayPackagesSettings(updated.categoryThemes)
+            leaveBackAnimation(listOf(category))
             workerHandler.post {
                 applyOverlays(packageName, setOfNotNull(oldPackage?.takeIf { it != packageName }))
             }
@@ -261,6 +270,7 @@ class ThemeEngineProxy(private val context: Context) {
         val saved = saveThemeConfig(updated)
         if (saved) {
             syncOverlayPackagesSettings(updated.categoryThemes)
+            leaveBackAnimation(categories)
             workerHandler.post { applyOverlays(packageName, oldPackages) }
         }
         return saved
@@ -283,6 +293,67 @@ class ThemeEngineProxy(private val context: Context) {
         getThemeConfig().categoryThemes[normalizeOverlayCategory(category)]
 
     fun getCategoryThemes(): Map<String, String> = getThemeConfig().categoryThemes.withAliases()
+
+    /** Which of eddro22's animations the back gesture uses, null for an arrow. */
+    fun getBackAnimation(): String? =
+        Settings.System.getString(context.contentResolver, ArrowConfig.SETTING)
+            ?.takeIf { it.isNotEmpty() }
+
+    fun setBackAnimation(id: String?): Boolean {
+        val resolver = context.contentResolver
+        return try {
+            if (id != null) {
+                if (getCategoryTheme(BACK_GESTURE) != null) clearCategoryTheme(BACK_GESTURE)
+                if (Settings.Secure.getInt(resolver, Settings.Secure.BACK_GESTURE_ARROW, 1) == 0) {
+                    Settings.Secure.putInt(resolver, Settings.Secure.BACK_GESTURE_ARROW, 1)
+                }
+            }
+            Settings.System.putString(resolver, ArrowConfig.SETTING, id)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Failed to use back animation $id", e)
+            false
+        }
+    }
+
+    fun getCustomBackAnimation(): ArrowConfig =
+        ArrowConfig.custom(
+            Settings.System.getString(context.contentResolver, ArrowConfig.SETTING_CUSTOM)
+        )
+
+    fun setCustomBackAnimation(look: ArrowConfig): Boolean =
+        try {
+            Settings.System.putString(
+                context.contentResolver,
+                ArrowConfig.SETTING_CUSTOM,
+                look.toJson()
+            )
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Failed to save the custom back animation", e)
+            false
+        }
+
+    fun getBackAnimationLooks(): ArrowLooks =
+        ArrowLooks.of(
+            Settings.System.getString(context.contentResolver, ArrowConfig.SETTING_LOOKS)
+        )
+
+    fun setBackAnimationLooks(looks: ArrowLooks): Boolean =
+        try {
+            Settings.System.putString(
+                context.contentResolver,
+                ArrowConfig.SETTING_LOOKS,
+                looks.toJson()
+            )
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "Failed to save the looks of the back animations", e)
+            false
+        }
+
+    private fun leaveBackAnimation(categories: List<String>) {
+        val arrow = normalizeOverlayCategory(BACK_GESTURE)
+        if (categories.none { normalizeOverlayCategory(it) == arrow }) return
+        if (getBackAnimation() != null) setBackAnimation(null)
+    }
 
     private fun buildUpdatedCategoryConfig(config: ThemeEngineConfig, newCategoryThemes: Map<String, String>): ThemeEngineConfig {
         val uniquePackages = newCategoryThemes.values.toSet()

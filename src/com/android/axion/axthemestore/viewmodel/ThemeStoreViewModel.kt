@@ -18,9 +18,13 @@ package com.android.axion.axthemestore.viewmodel
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.util.Log
+import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.android.axion.axthemestore.R
+import com.android.axion.axthemestore.data.BackAnimations
 import com.android.axion.axthemestore.data.model.IconPack
 import com.android.axion.axthemestore.data.model.Theme
 import com.android.axion.axthemestore.data.model.ThemeCategory
@@ -31,6 +35,9 @@ import com.android.axion.axthemestore.data.repository.ThemeRepository
 import com.android.axion.axthemestore.download.ThemeDownloadManager
 import com.android.axion.axthemestore.engine.ThemeEngineProxy
 import com.android.axion.axthemestore.install.ThemeInstaller
+import com.android.systemui.backarrow.ArrowConfig
+import com.android.systemui.backarrow.ArrowLook
+import com.android.systemui.backarrow.ArrowLooks
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.*
 import org.json.JSONArray
@@ -71,8 +78,15 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
     private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
     val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
     
+    private val _customBackAnimation = MutableStateFlow(ArrowConfig(style = ArrowConfig.CUSTOM))
+    val customBackAnimation: StateFlow<ArrowConfig> = _customBackAnimation.asStateFlow()
+
+    private val _backAnimationLooks = MutableStateFlow(ArrowLooks())
+    val backAnimationLooks: StateFlow<ArrowLooks> = _backAnimationLooks.asStateFlow()
+
     init {
         loadThemes()
+        loadBackAnimationPicks()
         loadIconPacks()
         loadThemedIconStyle()
         viewModelScope.launch { refreshComponentStates() }
@@ -105,11 +119,11 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                         repository.getInstalledThirdPartyThemes(storePackages)
                     }
 
-                    val allThemes = response.themes + thirdPartyThemes
+                    val allThemes = response.themes + BackAnimations.themes + thirdPartyThemes
                     
                     val baseCategories = response.categories
 
-                    val extraCategories = thirdPartyThemes
+                    val extraCategories = (BackAnimations.themes + thirdPartyThemes)
                         .map { it.category }
                         .distinct()
                         .filter { cat -> cat != "local" && baseCategories.none { it.id == cat } }
@@ -149,7 +163,9 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                         repository.getInstalledThirdPartyThemes(emptySet())
                     }
 
-                    val offlineCategories = thirdPartyThemes
+                    val offlineThemes = BackAnimations.themes + thirdPartyThemes
+
+                    val offlineCategories = offlineThemes
                         .map { it.category }
                         .distinct()
                         .map { cat ->
@@ -167,14 +183,12 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
                     _uiState.update { state ->
                         state.copy(
                             isLoading = false,
-                            themes = thirdPartyThemes,
+                            themes = offlineThemes,
                             categories = offlineCategories,
-                            error = if (thirdPartyThemes.isEmpty())
-                                error.message ?: "Failed to load themes"
-                            else null
+                            error = null
                         )
                     }
-                    updateInstallStates(thirdPartyThemes)
+                    updateInstallStates(offlineThemes)
                     refreshComponentStates()
                     ThumbnailPreloader.preload(getApplication(), thirdPartyThemes)
                 }
@@ -196,9 +210,16 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
     private suspend fun updateInstallStates(themes: List<Theme>) = withContext(Dispatchers.IO) {
         val enabledThemes = themeEngineProxy.getEnabledThemes()
         val categoryThemes = themeEngineProxy.getCategoryThemes()
+        val backAnimation = themeEngineProxy.getBackAnimation()
 
         val states = themes.associate { theme ->
             val state = when {
+                theme.backAnimation != null ->
+                    if (theme.backAnimation == backAnimation) {
+                        ThemeInstallState.Installed(theme.versionCode)
+                    } else {
+                        ThemeInstallState.NotInstalled
+                    }
                 theme.isUnified && theme.overlays.isNotEmpty() -> {
                     val packageName = theme.overlays.first().packageName
                     val isInstalled = repository.isThemeInstalled(packageName)
@@ -464,6 +485,11 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
     }
         
     fun disableTheme(theme: Theme) {
+        if (theme.backAnimation != null) {
+            useBackAnimation(theme, null)
+            return
+        }
+
         viewModelScope.launch {
             if (theme.isUnified) {
                 val packageName = theme.overlays.first().packageName
@@ -518,7 +544,74 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
+    private fun useBackAnimation(theme: Theme, id: String?) {
+        viewModelScope.launch {
+            val done = withContext(Dispatchers.IO) { themeEngineProxy.setBackAnimation(id) }
+            if (done) {
+                refreshComponentStates()
+                updateInstallStates(_uiState.value.themes)
+            } else {
+                _themeStates.update {
+                    it + (theme.id to ThemeInstallState.Error("Failed to apply theme"))
+                }
+            }
+        }
+    }
+
+    private fun loadBackAnimationPicks() {
+        viewModelScope.launch {
+            val (custom, looks) = withContext(Dispatchers.IO) {
+                themeEngineProxy.getCustomBackAnimation() to
+                    themeEngineProxy.getBackAnimationLooks()
+            }
+            _customBackAnimation.value = custom
+            _backAnimationLooks.value = looks
+        }
+    }
+
+    fun showBackAnimationLook(id: String, look: ArrowLook) {
+        _backAnimationLooks.update { it.with(id, look) }
+    }
+
+    fun saveBackAnimationLooks() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                themeEngineProxy.setBackAnimationLooks(_backAnimationLooks.value)
+            }
+        }
+    }
+
+    fun showCustomBackAnimation(look: ArrowConfig) {
+        _customBackAnimation.value = look
+    }
+
+    fun saveCustomBackAnimation() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                themeEngineProxy.setCustomBackAnimation(_customBackAnimation.value)
+            }
+        }
+    }
+
+    fun pickBackAnimationPicture(uri: Uri) {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val file = withContext(Dispatchers.IO) { BackAnimations.savePicture(app, uri) }
+            if (file == null) {
+                Toast.makeText(app, R.string.back_custom_picture_failed, Toast.LENGTH_LONG).show()
+                return@launch
+            }
+            showCustomBackAnimation(_customBackAnimation.value.copy(picture = file))
+            saveCustomBackAnimation()
+        }
+    }
+
     fun applyTheme(theme: Theme) {
+        if (theme.backAnimation != null) {
+            useBackAnimation(theme, theme.backAnimation)
+            return
+        }
+
         if (theme.overlays.isEmpty()) {
             _themeStates.update { 
                 it + (theme.id to ThemeInstallState.Error("No overlays available")) 
@@ -692,6 +785,10 @@ class ThemeStoreViewModel(application: Application) : AndroidViewModel(applicati
         val currentState = _themeStates.value[themeId]
         if (currentState is ThemeInstallState.Error) {
             val theme = _uiState.value.themes.find { it.id == themeId }
+            if (theme?.backAnimation != null) {
+                checkInstallStates()
+                return
+            }
             theme?.let {
                 val installedOverlays = it.overlays.filter { overlay ->
                     repository.isThemeInstalled(overlay.packageName)

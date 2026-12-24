@@ -40,7 +40,9 @@ data class Theme(
     val tags: List<String> = emptyList(),
     val overlays: List<ThemeOverlay> = emptyList(),
     val isUnified: Boolean = false,
-    val supportsRegionSampling: Boolean = false
+    val supportsRegionSampling: Boolean = false,
+    /** One of eddro22's animations for the back gesture: a part of the ROM, not a package. */
+    val backAnimation: String? = null
 ) {
     val totalFileSize: Long
         get() = overlays.sumOf { it.fileSize }

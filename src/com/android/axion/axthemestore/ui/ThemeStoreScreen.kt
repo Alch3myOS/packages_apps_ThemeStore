@@ -63,6 +63,7 @@ import com.android.axion.axthemestore.data.model.ThemeInstallState
 import com.android.axion.axthemestore.engine.ThemeEngineProxy
 import com.android.axion.axthemestore.ui.components.AsyncNetworkImage
 import com.android.axion.axthemestore.ui.components.ChargingAnimationBannerPreview
+import com.android.axion.axthemestore.ui.components.BackAnimationPreview
 import com.android.axion.axthemestore.ui.components.BackGesturePreview
 import com.android.axion.axthemestore.ui.components.BatteryStylePreview
 import com.android.axion.axthemestore.ui.components.ImagePlaceholder
@@ -768,6 +769,11 @@ private fun RailThemeCard(
 
 @Composable
 private fun ThemePreviewBox(theme: Theme, transparentBg: Boolean = false) {
+    if (theme.backAnimation != null) {
+        BackAnimationPreview(theme.backAnimation, Modifier.fillMaxSize())
+        return
+    }
+
     val context = LocalContext.current
     val previewMeta = remember(theme.id) {
         val packageName = theme.overlays.firstOrNull()?.packageName ?: ""
@@ -909,7 +915,9 @@ private fun ThemeListItem(
                 val previewResIds = remember(packageName) { getLocalPreviewResIds(ctx, packageName) }
 
                 run {
-                    if (previewResIds.isNotEmpty()) {
+                    if (theme.backAnimation != null) {
+                        BackAnimationPreview(theme.backAnimation, Modifier.fillMaxSize())
+                    } else if (previewResIds.isNotEmpty()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()

@@ -55,12 +55,17 @@ import com.android.axion.axthemestore.data.model.ThemeOverlay
 import com.android.axion.axthemestore.data.model.formatFileSize
 import com.android.axion.axthemestore.data.model.hasUpdate
 import com.android.axion.axthemestore.ui.components.AsyncNetworkImage
+import com.android.axion.axthemestore.ui.components.BackAnimationLook
+import com.android.axion.axthemestore.ui.components.BackAnimationPreview
 import com.android.axion.axthemestore.ui.components.BackGesturePreview
 import com.android.axion.axthemestore.ui.components.BatteryStylePreview
 import com.android.axion.axthemestore.ui.components.ChargingAnimationBannerPreview
+import com.android.axion.axthemestore.ui.components.CustomBackAnimation
 import com.android.axion.axthemestore.ui.components.ImagePlaceholder
+import com.android.axion.axthemestore.ui.components.LocalBackAnimationPicks
 import com.android.axion.axthemestore.ui.components.ThemePackagePreview
 import com.android.axion.axthemestore.viewmodel.ThemeStoreViewModel
+import com.android.systemui.backarrow.ArrowConfig
 
 @Composable
 fun ThemeDetailScreen(
@@ -168,6 +173,22 @@ fun ThemeDetailScreen(
                 
                 Spacer(modifier = Modifier.height(24.dp))
                 
+                if (theme.backAnimation == ArrowConfig.CUSTOM) {
+                    CustomBackAnimation(
+                        look = LocalBackAnimationPicks.current.custom,
+                        onChange = viewModel::showCustomBackAnimation,
+                        onChanged = viewModel::saveCustomBackAnimation,
+                        onPicture = viewModel::pickBackAnimationPicture,
+                    )
+                }
+                if (theme.backAnimation != null) {
+                    BackAnimationLook(
+                        id = theme.backAnimation,
+                        onChange = { viewModel.showBackAnimationLook(theme.backAnimation, it) },
+                        onChanged = viewModel::saveBackAnimationLooks,
+                    )
+                }
+
                 if (theme.isUnified && theme.overlays.isNotEmpty()) {
                     val overlay = theme.overlays.first()
                     val packageName = overlay.packageName
@@ -480,7 +501,7 @@ private fun InstallSection(
     Column(
         modifier = Modifier.fillMaxWidth()
     ) {
-        if (theme.isUiStyle) {
+        if (theme.isUiStyle || theme.backAnimation != null) {
             when (installState) {
                 is ThemeInstallState.Installed -> {
                     Button(
@@ -498,6 +519,18 @@ private fun InstallSection(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(stringResource(R.string.active))
+                    }
+                    if (theme.backAnimation != null) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = onDisableClick,
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        ) {
+                            Text(stringResource(R.string.disable))
+                        }
                     }
                 }
                 is ThemeInstallState.Error -> {
@@ -787,6 +820,11 @@ private fun InstallSection(
 
 @Composable
 private fun DetailPreviewBox(theme: Theme) {
+    if (theme.backAnimation != null) {
+        BackAnimationPreview(theme.backAnimation, Modifier.fillMaxSize(), bothEdges = true)
+        return
+    }
+
     val packageName = theme.overlays.firstOrNull()?.packageName ?: ""
     val category = theme.category.ifEmpty { theme.overlays.firstOrNull()?.componentId ?: "" }
     val context = LocalContext.current
